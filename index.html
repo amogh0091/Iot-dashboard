@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Smart lighting and surveillance</title>
+<style>
+:root{--bg:#f3f5f7;--card:#fff;--ink:#14202b;--mut:#5d6b78;--line:#d9e0e6;--amber:#e0900b;--red:#c9302c;--teal:#0f7c86;--ok:#2b8a4b}
+@media(prefers-color-scheme:dark){:root{--bg:#0f161d;--card:#17212b;--ink:#e8eef3;--mut:#93a3b1;--line:#2a3846;--amber:#f3b13c;--red:#ef6a65;--teal:#4cc3cd;--ok:#5ccf86}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 "Segoe UI",system-ui,sans-serif}
+main{max-width:1060px;margin:0 auto;padding:20px 16px 60px}
+h1{font-size:1.7rem;margin:8px 0 4px}h2{font-size:1.15rem;margin:34px 0 10px}
+p{max-width:70ch;margin:0 0 8px}.mut{color:var(--mut)}
+nav{display:flex;flex-wrap:wrap;gap:6px 16px;margin:12px 0}nav a{color:var(--teal);text-decoration:none}
+.status{display:inline-block;padding:2px 10px;border:1px solid var(--line);border-radius:99px;font-size:.85rem}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
+.tile{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:12px}
+.tile b{display:block;font-size:1.7rem;line-height:1.2}.tile span{color:var(--mut);font-size:.85rem}
+.lamp{height:6px;border-radius:3px;background:var(--line);margin-top:8px;overflow:hidden}.lamp i{display:block;height:100%;background:var(--amber);width:0}
+.tile.alarm{border-color:var(--red)}.tile.alarm b{color:var(--red)}
+.charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px}
+.chart{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:12px}
+.chart h3{font-size:.95rem;margin:0 0 6px}canvas{width:100%;height:170px;display:block}
+.leg{font-size:.8rem;color:var(--mut)}.leg i{display:inline-block;width:10px;height:3px;margin:0 4px 2px 10px}
+.wrap{overflow-x:auto;background:var(--card);border:1px solid var(--line);border-radius:6px}
+table{border-collapse:collapse;width:100%;font-size:.9rem}th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--line);white-space:nowrap}
+th{color:var(--mut);font-weight:600}
+#alerts{list-style:none;margin:0;padding:0;background:var(--card);border:1px solid var(--line);border-radius:6px;max-height:220px;overflow:auto}
+#alerts li{padding:7px 12px;border-bottom:1px solid var(--line)}#alerts li.r{border-left:3px solid var(--red)}#alerts li.a{border-left:3px solid var(--amber)}
+.form{display:flex;flex-wrap:wrap;gap:10px;align-items:end;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:12px}
+label{display:flex;flex-direction:column;font-size:.85rem;color:var(--mut);gap:3px}
+input,select{font:inherit;padding:6px 8px;border:1px solid var(--line);border-radius:4px;background:var(--bg);color:var(--ink)}
+button{font:inherit;padding:7px 14px;border:0;border-radius:4px;background:var(--teal);color:#fff;cursor:pointer}
+button.alt{background:transparent;color:var(--teal);border:1px solid var(--teal)}
+button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{outline:2px solid var(--amber);outline-offset:2px}
+</style>
+</head>
+<body>
+<main>
+<h1>Smart lighting and surveillance</h1>
+<p class="mut">Ambient light, motion, lamp level, arm state, intrusions and room climate from an ESP32, logged on ThingSpeak and mirrored in Blynk.</p>
+<span class="status" id="status">Starting…</span>
+<nav><a href="#now">Live</a><a href="#trends">Trends</a><a href="#alerts-h">Alerts</a><a href="#log">Data log</a><a href="#connect">Connect</a><a href="#map">Data mapping</a><a href="#test">Testing note</a></nav>
+
+<h2 id="now">Live status</h2>
+<div class="grid" id="tiles"></div>
+
+<h2 id="trends">Trends</h2>
+<div class="charts">
+ <div class="chart"><h3>Ambient light and lamp (%)</h3><canvas id="c1"></canvas><div class="leg"><i style="background:var(--teal)"></i>Light<i style="background:var(--amber)"></i>Lamp</div></div>
+ <div class="chart"><h3>Motion events per interval</h3><canvas id="c2"></canvas><div class="leg"><i style="background:var(--red)"></i>Events</div></div>
+ <div class="chart"><h3>Room temperature (°C) and humidity (%)</h3><canvas id="c3"></canvas><div class="leg"><i style="background:var(--amber)"></i>Temp<i style="background:var(--teal)"></i>Humidity</div></div>
+</div>
+
+<h2 id="alerts-h">Alerts</h2>
+<p class="mut">Raised on a new intrusion while armed, on full lamp output at night, or when temperature passes 35 °C.</p>
+<ul id="alerts"><li class="mut">No alerts yet.</li></ul>
+
+<h2 id="log">Data log</h2>
+<p><button class="alt" id="copy">Copy as CSV</button></p>
+<div class="wrap"><table><thead><tr><th>Time</th><th>Light %</th><th>Motion</th><th>Lamp %</th><th>Armed</th><th>Intrusions</th><th>Temp °C</th><th>Humidity %</th><th>Events</th></tr></thead><tbody id="rows"></tbody></table></div>
+
+<h2 id="connect">Connect your channel</h2>
+<div class="form">
+ <label>Data source<select id="src"><option value="demo">Demo</option><option value="ts">ThingSpeak</option></select></label>
+ <label>Channel ID<input id="ch" size="10" placeholder="e.g. 1234567"></label>
+ <label>Read API key<input id="rk" size="18" placeholder="leave empty if public"></label>
+ <label>Refresh (seconds)<input id="rf" type="number" min="5" value="20" style="width:90px"></label>
+ <button id="go">Apply and connect</button>
+</div>
+<p class="mut" style="margin-top:8px">Use the Read key here, never the Write key. Live mode works only on a hosted copy of this page (GitHub Pages or Netlify). Demo mode works anywhere. You can also open the page with <code>?channel=ID</code>.</p>
+
+<h2 id="map">Data mapping</h2>
+<div class="wrap"><table><thead><tr><th>Reading</th><th>ThingSpeak</th><th>Blynk</th></tr></thead><tbody>
+<tr><td>Ambient light (%)</td><td>field1</td><td>V0</td></tr>
+<tr><td>Motion now (0/1)</td><td>field2</td><td>V1</td></tr>
+<tr><td>Lamp brightness (%)</td><td>field3</td><td>V2</td></tr>
+<tr><td>Armed (0/1)</td><td>field4</td><td>V3</td></tr>
+<tr><td>Intrusion count</td><td>field5</td><td>V4</td></tr>
+<tr><td>Temperature (°C)</td><td>field6</td><td>V5</td></tr>
+<tr><td>Humidity (%)</td><td>field7</td><td>V6</td></tr>
+<tr><td>Motion events per interval</td><td>field8</td><td>V7</td></tr>
+</tbody></table></div>
+
+<h2 id="test">Testing note</h2>
+<p>Demo mode simulates a day-to-night cycle with random movement. To test the cloud pipeline without the ESP32, send a reading through the ThingSpeak HTTP API: <code>https://api.thingspeak.com/update?api_key=WRITE_KEY&amp;field1=20&amp;field2=1&amp;field3=100&amp;field4=1&amp;field5=1&amp;field6=28&amp;field7=55&amp;field8=1</code>. Educational prototype, not a certified security product.</p>
+</main>
+
+<script>
+const $=id=>document.getElementById(id);
+let data=[],alerts=[],timer=null,lastIntr=null,sim={n:0,intr:0,armed:1};
+const fmt=d=>new Date(d).toLocaleTimeString();
+
+function demoPoint(){
+ sim.n++;
+ const light=Math.round(50+45*Math.sin(sim.n/18));            // slow day/night
+ const motion=Math.random()<.22?1:0;
+ const dark=light<35;
+ if(sim.n%50===0)sim.armed=1-sim.armed;
+ if(motion&&sim.armed)sim.intr++;
+ const lamp=!dark?0:(motion?100:20);
+ return {t:Date.now(),light,motion,lamp,armed:sim.armed,intr:sim.intr,temp:+(27+Math.sin(sim.n/9)*1.5+Math.random()*.4).toFixed(1),hum:Math.round(55+Math.cos(sim.n/11)*6),ev:motion?1+(Math.random()*2|0):0};
+}
+function addAlerts(p){
+ if(lastIntr!==null&&p.intr>lastIntr)push('r','Intrusion detected while armed (total '+p.intr+')',p.t);
+ if(p.lamp===100&&p.light<35&&p.motion)push('a','Lamp at full output: motion in the dark',p.t);
+ if(p.temp>35)push('a','High temperature: '+p.temp+' °C',p.t);
+ lastIntr=p.intr;
+}
+function push(c,m,t){alerts.unshift({c,m,t});alerts=alerts.slice(0,40)}
+function render(){
+ const p=data[data.length-1];if(!p)return;
+ const T=[['Ambient light',p.light+'%'],['Motion',p.motion?'Detected':'Clear'],['Lamp',p.lamp+'%'],['System',p.armed?'Armed':'Disarmed'],['Intrusions',p.intr],['Temperature',p.temp+' °C'],['Humidity',p.hum+'%']];
+ $('tiles').innerHTML=T.map(([l,v],i)=>`<div class="tile${i==1&&p.motion&&p.armed?' alarm':''}"><span>${l}</span><b>${v}</b>${i==2?`<div class="lamp"><i style="width:${p.lamp}%"></i></div>`:''}</div>`).join('');
+ $('alerts').innerHTML=alerts.length?alerts.map(a=>`<li class="${a.c}">${fmt(a.t)} · ${a.m}</li>`).join(''):'<li class="mut">No alerts yet.</li>';
+ $('rows').innerHTML=data.slice(-40).reverse().map(d=>`<tr><td>${fmt(d.t)}</td><td>${d.light}</td><td>${d.motion}</td><td>${d.lamp}</td><td>${d.armed}</td><td>${d.intr}</td><td>${d.temp}</td><td>${d.hum}</td><td>${d.ev}</td></tr>`).join('');
+ const css=getComputedStyle(document.documentElement),col=n=>css.getPropertyValue(n).trim();
+ draw('c1',[['light',col('--teal')],['lamp',col('--amber')]],0,100);
+ draw('c2',[['ev',col('--red')]],0,null,true);
+ draw('c3',[['temp',col('--amber')],['hum',col('--teal')]],0,100);
+}
+function draw(id,series,mn,mx,steps){
+ const cv=$(id),r=devicePixelRatio||1,w=cv.clientWidth,h=cv.clientHeight;cv.width=w*r;cv.height=h*r;
+ const g=cv.getContext('2d');g.scale(r,r);g.clearRect(0,0,w,h);
+ const pts=data.slice(-60);if(pts.length<2)return;
+ if(mx==null)mx=Math.max(3,...pts.map(d=>d.ev));
+ g.strokeStyle=getComputedStyle(document.documentElement).getPropertyValue('--line');g.fillStyle=getComputedStyle(document.documentElement).getPropertyValue('--mut');g.font='11px sans-serif';
+ for(let i=0;i<=4;i++){const y=8+(h-24)*i/4;g.beginPath();g.moveTo(30,y);g.lineTo(w,y);g.stroke();g.fillText(Math.round(mx-(mx-mn)*i/4),2,y+4)}
+ series.forEach(([k,c])=>{g.strokeStyle=c;g.lineWidth=2;g.beginPath();
+  pts.forEach((d,i)=>{const x=30+(w-36)*i/(pts.length-1),y=8+(h-24)*(1-(d[k]-mn)/(mx-mn));
+   if(i==0)g.moveTo(x,y);else{if(steps)g.lineTo(x,g._y);g.lineTo(x,y)}g._y=y});g.stroke()});
+}
+async function pull(){
+ const ch=$('ch').value.trim(),rk=$('rk').value.trim();
+ try{
+  const u=`https://api.thingspeak.com/channels/${ch}/feeds.json?results=100${rk?'&api_key='+rk:''}`;
+  const j=await (await fetch(u)).json();if(!j.feeds)throw 0;
+  const n=v=>Number(v)||0;
+  data=j.feeds.map(f=>({t:new Date(f.created_at).getTime(),light:n(f.field1),motion:n(f.field2),lamp:n(f.field3),armed:n(f.field4),intr:n(f.field5),temp:n(f.field6),hum:n(f.field7),ev:n(f.field8)}));
+  alerts=[];lastIntr=null;data.forEach(addAlerts);
+  $('status').textContent='Live · channel '+ch+' · '+fmt(Date.now());render();
+ }catch(e){$('status').textContent='Cannot load channel. Check the ID and Read key, and that this page is hosted.'}
+}
+function start(){
+ clearInterval(timer);data=[];alerts=[];lastIntr=null;sim={n:0,intr:0,armed:1};
+ if($('src').value==='ts'){pull();timer=setInterval(pull,Math.max(5,+$('rf').value||20)*1000);return}
+ for(let i=0;i<40;i++){const p=demoPoint();data.push(p);addAlerts(p)}
+ $('status').textContent='Demo data generated in your browser';render();
+ timer=setInterval(()=>{const p=demoPoint();data.push(p);addAlerts(p);render()},2000);
+}
+$('go').onclick=start;
+$('copy').onclick=()=>{const h='time,light,motion,lamp,armed,intrusions,temp,humidity,events\n';
+ navigator.clipboard.writeText(h+data.map(d=>[new Date(d.t).toISOString(),d.light,d.motion,d.lamp,d.armed,d.intr,d.temp,d.hum,d.ev].join(',')).join('\n')).then(()=>{$('copy').textContent='Copied'});};
+const q=new URLSearchParams(location.search).get('channel');
+if(q){$('ch').value=q.split(',')[0].trim();$('src').value='ts'}
+addEventListener('resize',render);start();
+</script>
+</body>
+</html>
